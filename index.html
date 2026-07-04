@@ -2319,10 +2319,16 @@ async function enterApp(user) {
   initPullToRefresh('discover-swipe-view',  () => loadDiscover(), { ignoreTarget: 'current-card' })
   // Seed streak from DB if it's ahead of localStorage (DB is authoritative across devices)
   if (currentProfile?.streak > 0) {
-    const lsStreak = parseInt(localStorage.getItem('sx_streak') || '0', 10)
+    const lsStreak     = parseInt(localStorage.getItem('sx_streak') || '0', 10)
+    const lsLastActive = localStorage.getItem('sx_last_active') || ''
+    // Sync streak count upward only — never overwrite a higher local value with a lower DB one
     if (currentProfile.streak > lsStreak) {
       localStorage.setItem('sx_streak', String(currentProfile.streak))
-      if (currentProfile.last_active) localStorage.setItem('sx_last_active', currentProfile.last_active)
+    }
+    // Always sync last_active when DB is more recent, independent of streak count —
+    // prevents a stale last_active from triggering a false daysDiff on next open
+    if (currentProfile.last_active && currentProfile.last_active > lsLastActive) {
+      localStorage.setItem('sx_last_active', currentProfile.last_active)
     }
   }
   updateStreak()
@@ -7440,7 +7446,17 @@ async function updateStreak() {
 
   localStorage.setItem('sx_streak', String(streak))
   localStorage.setItem('sx_last_active', today)
-  sb.from('profiles').update({ streak, last_active: today }).eq('id', currentUser.id)
+
+  // Never overwrite a higher DB streak with a stale lower value from this device.
+  // streak===1 is always allowed (legitimate missed-day reset).
+  // For any non-reset value, skip the write if it would decrease the DB.
+  const dbBaseline = currentProfile?.streak ?? 0
+  if (streak > 1 && streak < dbBaseline) {
+    console.warn('[updateStreak] computed streak', streak, '< DB baseline', dbBaseline, '— skipping write to avoid overwrite')
+  } else {
+    await sb.from('profiles').update({ streak, last_active: today }).eq('id', currentUser.id)
+      .catch(err => console.error('[updateStreak] DB write failed:', err.message))
+  }
 
   // Milestone celebrations, 60-day Plus bonus, and daily check-in
   setTimeout(async () => {
